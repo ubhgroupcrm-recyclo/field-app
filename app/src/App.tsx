@@ -1,5 +1,5 @@
 import { FormEvent, ReactNode, useEffect, useRef, useState } from 'react'
-import { Barcode, BarChart3, Boxes, ChevronDown, LogOut, PackageCheck, PackageX, Recycle, ScanLine, ShieldCheck, Truck, UsersRound, Wrench } from 'lucide-react'
+import { Barcode, BarChart3, Boxes, ChevronDown, ExternalLink, FolderOpen, LogOut, PackageCheck, PackageX, Recycle, ScanLine, ShieldCheck, Truck, UsersRound, Wrench } from 'lucide-react'
 import { supabase, Profile, Project } from './supabase'
 import { DeliveryPlan } from './DeliveryPlan'
 import { IsolationCertificateForm } from './IsolationCertificateForm'
@@ -57,7 +57,7 @@ export function App() {
       if (!session) { setSessionReady(true); return }
       const [p, m] = await Promise.all([
         supabase.from('profiles').select('id,display_name,role').eq('id', session.user.id).single(),
-        supabase.from('project_members').select('project_id,projects(id,name,company)').eq('user_id', session.user.id),
+        supabase.from('project_members').select('project_id,projects(id,name,company,cloud_storage_url)').eq('user_id', session.user.id),
       ])
       if (!active) return
       setUserId(session.user.id)
@@ -115,8 +115,10 @@ function AppHeader({ profile, project, memberships, device, onProject, onManageP
 function AdminApp({ profile, project, memberships, projectId, deviceToken, device, onDeviceChange, onProject, onSignOut }: { profile: Profile; project: Project; memberships: Membership[]; projectId: string; deviceToken: string; device?: RegisteredDevice; onDeviceChange: (device?: RegisteredDevice) => void; onProject: (id: string) => void; onSignOut: () => void }) {
   const [view, setView] = useState<View>('admin')
   const [managingProjects, setManagingProjects] = useState(false)
+  const [cloudStorageUrl, setCloudStorageUrl] = useState(project.cloud_storage_url)
   const isAdmin = profile.role === 'admin'
-  return <main className="shell"><AppHeader profile={profile} project={project} memberships={memberships} device={device} onProject={onProject} onManageProjects={isAdmin ? () => setManagingProjects(true) : undefined} onSignOut={onSignOut} /><nav className="nav">{nav.map(item => <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}><item.icon size={18} />{item.label}</button>)}</nav>{view === 'admin' ? <AdminHome projectId={projectId} projectName={project.name} deviceToken={deviceToken} device={device} onDeviceChange={onDeviceChange} isAdmin={isAdmin} /> : view === 'delivery' ? <DeliveryPlan projectId={projectId} isAdmin={isAdmin} /> : view === 'removal' ? <RemovalHub projectId={projectId} profile={profile} /> : view === 'installation' ? <InstallationRegister projectId={projectId} /> : <RegisterPlaceholder view={view} />}{managingProjects && <div className="modal-backdrop"><section className="scan-modal projects-modal"><button className="close" onClick={() => setManagingProjects(false)}>Close</button><h2>Manage projects</h2><p>Add a project or edit its details. The project selector controls which project you are administering.</p><ProjectsManager currentProjectId={projectId} canManage={isAdmin} /></section></div>}</main>
+  useEffect(() => { setCloudStorageUrl(project.cloud_storage_url) }, [project.id, project.cloud_storage_url])
+  return <main className="shell"><AppHeader profile={profile} project={project} memberships={memberships} device={device} onProject={onProject} onManageProjects={isAdmin ? () => setManagingProjects(true) : undefined} onSignOut={onSignOut} /><nav className="nav">{nav.map(item => <button key={item.id} className={view === item.id ? 'active' : ''} onClick={() => setView(item.id)}><item.icon size={18} />{item.label}</button>)}</nav>{view === 'admin' ? <AdminHome projectId={projectId} projectName={project.name} cloudStorageUrl={cloudStorageUrl} deviceToken={deviceToken} device={device} onDeviceChange={onDeviceChange} isAdmin={isAdmin} /> : view === 'delivery' ? <DeliveryPlan projectId={projectId} isAdmin={isAdmin} /> : view === 'removal' ? <RemovalHub projectId={projectId} profile={profile} /> : view === 'installation' ? <InstallationRegister projectId={projectId} /> : <RegisterPlaceholder view={view} />}{managingProjects && <div className="modal-backdrop"><section className="scan-modal projects-modal"><button className="close" onClick={() => setManagingProjects(false)}>Close</button><h2>Manage projects</h2><p>Add a project or edit its details. The project selector controls which project you are administering.</p><ProjectsManager currentProjectId={projectId} canManage={isAdmin} onProjectUpdated={updated => { if (updated.id === projectId) setCloudStorageUrl(updated.cloud_storage_url) }} /></section></div>}</main>
 }
 
 function Accordion({ title, icon, children, defaultOpen = false }: { title: string; icon: ReactNode; children: ReactNode; defaultOpen?: boolean }) {
@@ -124,23 +126,34 @@ function Accordion({ title, icon, children, defaultOpen = false }: { title: stri
   return <section className="accordion"><button className="accordion-head" onClick={() => setOpen(!open)} aria-expanded={open}><span className="accordion-title">{icon}{title}</span><span className="expand">{open ? 'Collapse' : 'Expand'}<ChevronDown size={17} className={open ? 'up' : ''} /></span></button>{open && <div className="accordion-content">{children}</div>}</section>
 }
 
-function AdminHome({ projectId, projectName, deviceToken, device, onDeviceChange, isAdmin }: { projectId: string; projectName: string; deviceToken: string; device?: RegisteredDevice; onDeviceChange: (device?: RegisteredDevice) => void; isAdmin: boolean }) {
+function AdminHome({ projectId, projectName, cloudStorageUrl, deviceToken, device, onDeviceChange, isAdmin }: { projectId: string; projectName: string; cloudStorageUrl?: string | null; deviceToken: string; device?: RegisteredDevice; onDeviceChange: (device?: RegisteredDevice) => void; isAdmin: boolean }) {
   const [locations, setLocations] = useState<Location[]>([]), [boxes, setBoxes] = useState<Combiner[]>([])
   const [field, setField] = useState('1'), [code, setCode] = useState(''), [message, setMessage] = useState('')
   const refresh = async () => { const [l, b] = await Promise.all([supabase.from('site_locations').select('*').eq('project_id', projectId).order('name'), supabase.from('combiner_boxes').select('*').eq('project_id', projectId).order('field_number').order('box_code')]); setLocations(sortLocations((l.data ?? []) as Location[])); setBoxes(b.data ?? []) }
   useEffect(() => { refresh() }, [projectId])
   const add = async () => { if (!code.trim()) return setMessage('Enter a combiner box code.'); const { error } = await supabase.from('combiner_boxes').insert({ project_id: projectId, field_number: Number(field), box_code: code.trim() }); setMessage(error ? error.message : 'Combiner box added.'); if (!error) { setCode(''); refresh() } }
   return <div className="admin-page">
-    <div className="page-title"><div><h1>{projectName}</h1><p>Project configuration, access and operational control.</p></div></div>
+    <div className="page-title"><div><h1>{projectName}</h1><p>Project configuration, access and operational control.</p></div>{cloudStorageUrl && <a className="button cloud-storage-button" href={cloudStorageUrl} target="_blank" rel="noreferrer"><FolderOpen size={17} />Open CloudStorage<ExternalLink size={14} /></a>}</div>
     <Accordion title="Operational locations & combiner boxes" icon={<Boxes size={20} />}><div className="operational-config"><section className="combiner-config"><h3>Add combiner box</h3>{isAdmin ? <><div className="form-line"><select value={field} onChange={e => setField(e.target.value)}>{[1,2,3,4,5,6].map(x => <option key={x} value={x}>Field {x}</option>)}</select><input value={code} placeholder="e.g. CB-F1-001" onChange={e => setCode(e.target.value)} /><button className="button primary" onClick={add}>Add</button></div>{message && <p className="form-message">{message}</p>}</> : <p className="muted">Only an SRS Administrator can add project configuration.</p>}{boxes.length > 0 && <div className="combiner-list">{boxes.map(b => <span className="pill" key={b.id}>Field {b.field_number} · {b.box_code}</span>)}</div>}</section><section><h3>Locations</h3><div className="location-list">{locations.length ? locations.map(l => <LocationCard key={l.id} location={l} />) : <Empty text="Run the operator events migration to create the project locations." />}</div></section></div></Accordion>
     <Accordion title="People & project roles" icon={<UsersRound size={20} />}><AccessManager projectId={projectId} projectName={projectName} canManage={isAdmin} /></Accordion>
     <Accordion title="Devices & 2D scanners" icon={<ScanLine size={20} />}><DevicesManager projectId={projectId} deviceToken={deviceToken} currentDevice={device} onDeviceChange={onDeviceChange} canManage={isAdmin} /></Accordion>
   </div>
 }
 
-function ProjectsManager({ currentProjectId, canManage }: { currentProjectId: string; canManage: boolean }) {
+function isSupportedCloudStorageUrl(value: string) {
+  try {
+    const url = new URL(value)
+    if (url.protocol !== 'https:') return false
+    const host = url.hostname.toLowerCase()
+    return host === 'drive.google.com' || host.endsWith('.drive.google.com') || host === 'docs.google.com' || host === '1drv.ms' || host === 'onedrive.live.com' || host.endsWith('.sharepoint.com') || host.endsWith('.onedrive.com')
+  } catch {
+    return false
+  }
+}
+
+function ProjectsManager({ currentProjectId, canManage, onProjectUpdated }: { currentProjectId: string; canManage: boolean; onProjectUpdated?: (project: Project) => void }) {
   const [projects, setProjects] = useState<Project[]>([])
-  const [form, setForm] = useState({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '' })
+  const [form, setForm] = useState({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '', cloudStorageUrl: '' })
   const [message, setMessage] = useState('')
   const [showForm, setShowForm] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -149,23 +162,27 @@ function ProjectsManager({ currentProjectId, canManage }: { currentProjectId: st
   const set = (key: keyof typeof form, value: string) => setForm(current => ({ ...current, [key]: value }))
   const save = async () => {
     if (!form.name.trim()) return setMessage('Enter a project name.')
+    const cloudStorageUrl = form.cloudStorageUrl.trim()
+    if (cloudStorageUrl && !isSupportedCloudStorageUrl(cloudStorageUrl)) return setMessage('Enter a Google Drive or OneDrive folder URL.')
     const code = form.name.toUpperCase().replace(/[^A-Z0-9]+/g, '-').replace(/^-|-$/g, '')
     const values = {
       company: 'SRS', name: form.name.trim(), code,
       project_manager_name: form.manager.trim() || null, project_manager_email: form.email.trim() || null,
       project_manager_mobile: form.mobile.trim() || null, project_address: form.address.trim() || null, what3words: form.w3w.trim() || null,
+      cloud_storage_url: cloudStorageUrl || null,
     }
     const { data, error } = editingId
       ? await supabase.from('projects').update(values).eq('id', editingId).select().single()
       : await supabase.from('projects').insert(values).select().single()
     if (error) return setMessage(error.message)
+    if (data) onProjectUpdated?.(data as Project)
     if (data && !editingId) await supabase.from('project_members').upsert({ project_id: data.id, user_id: (await supabase.auth.getUser()).data.user?.id, role: 'admin' })
-    setForm({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '' }); setEditingId(null); setShowForm(false); setMessage(editingId ? 'Project details updated.' : 'Project created and assigned to you. Refresh the project selector to switch to it.'); load()
+    setForm({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '', cloudStorageUrl: '' }); setEditingId(null); setShowForm(false); setMessage(editingId ? 'Project details updated.' : 'Project created and assigned to you. Refresh the project selector to switch to it.'); load()
   }
-  const addProject = () => { setEditingId(null); setForm({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '' }); setShowForm(open => !open) }
-  const editProject = (p: Project) => { setEditingId(p.id); setForm({ name: p.name, manager: p.project_manager_name ?? '', email: p.project_manager_email ?? '', mobile: p.project_manager_mobile ?? '', address: p.project_address ?? '', w3w: p.what3words ?? '' }); setShowForm(true) }
+  const addProject = () => { setEditingId(null); setForm({ name: '', manager: '', email: '', mobile: '', address: '', w3w: '', cloudStorageUrl: '' }); setShowForm(open => !open) }
+  const editProject = (p: Project) => { setEditingId(p.id); setForm({ name: p.name, manager: p.project_manager_name ?? '', email: p.project_manager_email ?? '', mobile: p.project_manager_mobile ?? '', address: p.project_address ?? '', w3w: p.what3words ?? '', cloudStorageUrl: p.cloud_storage_url ?? '' }); setShowForm(true) }
   return <div className="projects-manager">
-    {canManage && <><button className="button primary" onClick={addProject}>{showForm ? 'Cancel' : 'Add project'}</button>{showForm && <div className="project-form"><div className="project-form-grid"><label>Project name<input value={form.name} onChange={e => set('name', e.target.value)} placeholder="e.g. Shoals Hook" /></label><label>Project manager name<input value={form.manager} onChange={e => set('manager', e.target.value)} /></label><label>Project manager email<input type="email" value={form.email} onChange={e => set('email', e.target.value)} /></label><label>Project manager mobile<input type="tel" value={form.mobile} onChange={e => set('mobile', e.target.value)} /></label><label className="wide">Project address<textarea value={form.address} onChange={e => set('address', e.target.value)} /></label><label>what3words<input value={form.w3w} onChange={e => set('w3w', e.target.value)} placeholder="///word.word.word" /></label></div><button className="button primary" onClick={save}>Save project</button></div>}</>}
+    {canManage && <><button className="button primary" onClick={addProject}>{showForm ? 'Cancel' : 'Add project'}</button>{showForm && <div className="project-form"><div className="project-form-grid"><label>Project name<input value={form.name} onChange={e => set('name', e.target.value)} placeholder="e.g. Shoals Hook" /></label><label>Project manager name<input value={form.manager} onChange={e => set('manager', e.target.value)} /></label><label>Project manager email<input type="email" value={form.email} onChange={e => set('email', e.target.value)} /></label><label>Project manager mobile<input type="tel" value={form.mobile} onChange={e => set('mobile', e.target.value)} /></label><label className="wide">Project address<textarea value={form.address} onChange={e => set('address', e.target.value)} /></label><label>what3words<input value={form.w3w} onChange={e => set('w3w', e.target.value)} placeholder="///word.word.word" /></label><label className="wide">CloudStorage folder URL<input type="url" value={form.cloudStorageUrl} onChange={e => set('cloudStorageUrl', e.target.value)} placeholder="Google Drive or OneDrive folder URL" /><small>Accepts Google Drive and OneDrive folder links.</small></label></div><button className="button primary" onClick={save}>Save project</button></div>}</>}
     {message && <p className="form-message">{message}</p>}
     <div className="project-list">{projects.map(p => <article className={p.id === currentProjectId ? 'project-row current-project' : 'project-row'} key={p.id}><div><b>{p.name}</b><small>{p.project_manager_name ? p.project_manager_name + (p.project_manager_email ? ' · ' + p.project_manager_email : '') : 'No project manager recorded'}</small></div><span className="project-actions">{p.id === currentProjectId && <span className="pill">Current project</span>}{canManage && <button className="text-button" onClick={() => editProject(p)}>Edit</button>}</span></article>)}</div>
   </div>

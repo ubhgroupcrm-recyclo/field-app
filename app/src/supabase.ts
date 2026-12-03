@@ -11,4 +11,5 @@ export type Project = {
   id: string; name: string; company: string; code?: string
   project_manager_name?: string | null; project_manager_email?: string | null
   project_manager_mobile?: string | null; project_address?: string | null; what3words?: string | null
+  cloud_storage_url?: string | null
 }
